@@ -2,7 +2,12 @@ import os
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-DATA_DIR = Path(os.getenv("FACE_APP_DATA_DIR", str(BASE_DIR / "data")))
+_default_data_dir = (
+    Path("/tmp/face_app_data")
+    if os.getenv("VERCEL")
+    else BASE_DIR / "data"
+)
+DATA_DIR = Path(os.getenv("FACE_APP_DATA_DIR", str(_default_data_dir)))
 DB_PATH = DATA_DIR / "face_recognition.db"
 THUMBNAILS_DIR = DATA_DIR / "thumbnails"
 SNAPSHOTS_DIR = DATA_DIR / "snapshots"

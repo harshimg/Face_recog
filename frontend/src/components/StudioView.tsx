@@ -75,6 +75,7 @@ export function StudioView() {
 
   const streamRef = useRef<MediaStream | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
+  const httpFallbackRef = useRef<boolean>(false);
   const awaitingRef = useRef<boolean>(false);
   const rafTimerRef = useRef<number | null>(null);
   const streamingRef = useRef<boolean>(false);
@@ -120,7 +121,9 @@ export function StudioView() {
   const sendVideoFrameOverWs = useCallback(
     (videoEl: HTMLVideoElement, sourceLabel: string) => {
       const ws = wsRef.current;
-      if (!ws || ws.readyState !== WebSocket.OPEN || awaitingRef.current) return;
+      const useHttp = httpFallbackRef.current;
+      if (!useHttp && (!ws || ws.readyState !== WebSocket.OPEN)) return;
+      if (awaitingRef.current) return;
       if (videoEl.readyState < 2 || videoEl.videoWidth === 0) return;
 
       if (!captureCanvasRef.current) {
@@ -140,12 +143,37 @@ export function StudioView() {
 
       awaitingRef.current = true;
       canvas.toBlob(
-        (blob) => {
-          if (!blob || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
+        async (blob) => {
+          if (!blob) {
             awaitingRef.current = false;
             return;
           }
           setMediaSize({ w, h });
+          if (httpFallbackRef.current) {
+            try {
+              const res = await recognizeImage(
+                blob,
+                thresholdRef.current,
+                sourceLabel,
+                logEventsRef.current
+              );
+              setFaces(res.faces || []);
+              setLatencyMs(res.latency_ms || 0);
+              setFps(res.fps || 0);
+              if (res.width && res.height) {
+                setMediaSize({ w: res.width, h: res.height });
+              }
+            } catch {
+              // ignore transient frame errors
+            } finally {
+              awaitingRef.current = false;
+            }
+            return;
+          }
+          if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
+            awaitingRef.current = false;
+            return;
+          }
           wsRef.current.send(blob);
         },
         "image/jpeg",
@@ -160,11 +188,13 @@ export function StudioView() {
       if (wsRef.current) {
         wsRef.current.close();
       }
+      httpFallbackRef.current = false;
       setWsState("connecting");
       const ws = new WebSocket(getWsRecognizeUrl());
       wsRef.current = ws;
 
       ws.onopen = () => {
+        httpFallbackRef.current = false;
         setWsState("connected");
         ws.send(
           JSON.stringify({
@@ -194,12 +224,15 @@ export function StudioView() {
 
       ws.onerror = () => {
         awaitingRef.current = false;
-        setWsState("error");
+        // Fall back to HTTP POST /api/recognize/image when WebSockets are unavailable (e.g. serverless)
+        httpFallbackRef.current = true;
+        setWsState("idle");
+        onOpenCallback?.();
       };
 
       ws.onclose = () => {
         awaitingRef.current = false;
-        if (streamingRef.current) {
+        if (streamingRef.current && !httpFallbackRef.current) {
           setWsState("idle");
         }
       };
